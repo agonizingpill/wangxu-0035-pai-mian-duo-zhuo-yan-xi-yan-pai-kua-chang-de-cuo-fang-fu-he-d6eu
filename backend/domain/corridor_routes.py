@@ -27,6 +27,13 @@ def shortlist(code: str, _actor=Depends(allow("operator", "admin"))):
         return corridor_reviews.submit(conn, code)
 
 
+@router.get("/placards/{code}/hall-reviews")
+def review_result(code: str, _actor=Depends(allow())):
+    """Read the current text-review result synchronously (same payload as the job)."""
+    with transaction() as conn:
+        return corridor_reviews.calculate(conn, code)
+
+
 @router.post("/banquets/{code}/halls/{hall}/sweeps", status_code=201)
 def sweep(code: str, hall: str, body: SweepInput, actor=Depends(allow("operator", "admin"))):
     with transaction() as conn:

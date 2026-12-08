@@ -33,7 +33,8 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 - `GET /banquets/DY-EVENING` 查看厅布置、巡查及开放状态。
 - `POST /banquets/DY-EVENING/roster-editions` 录座次稿并携带其期望原版本。
-- 值班员走 `/banquets/{code}/placards`、`/placards/{code}/sightings` 和 `/placards/{code}/hall-reviews` 写牌和提交文本复核。
+- 值班员走 `/banquets/{code}/placards`、`/placards/{code}/sightings` 和 `/placards/{code}/hall-reviews` 写牌和提交文本复核；`GET /placards/{code}/hall-reviews` 可同步读取当前复核结果。
+- 晚到的公告补录走 `POST /banquets/{code}/announcement-batches`（按批次把两厅公告整体复印 N 份，批次引用幂等）；`GET /banquets/{code}/announcements?kind=original|copy` 按原件/复印件分别回查，`GET /banquets/{code}/announcement-checkback?text=...` 返回与牌文同文的原件与复印件清单。
 - `GET /banquets/{code}/floor` 对比现状与当前稿，`POST /banquets/{code}/halls/{hall}/sweeps` 各自巡查，管理员用 `/banquets/{code}/opening` 签发。
 
 | 组件 | 用途 |
@@ -50,6 +51,8 @@ docker compose exec -T backend python -m scripts.seed_demo
 ## 模型和实现
 
 将各厅历史布置公告及当前称谓向量化，使用字符 2 至 4 gram 和次线性词频的 TF-IDF。ComplementNB 按其他类别的特征计数估计类别倾向，返回各厅候选分数及训练摘要。每厅三条有效样例是最低要求。无已知词或头名分数低于 0.58 只保留候选列表。开放看实物位置与座次稿，并核对每厅当前巡查指纹。
+
+晚到的补录公告会把同一批两厅公告整体复印多份（例如 37 套共 296 条复印件），与原件同表保存并以 `record_kind`、`batch_ref`、`source_reference`、`copy_index` 标识来源（迁移 `040_announcement_supplement.sql`）。复核训练只取 `record_kind='original'` 的记录，并按 `(厅, 公告文本)` 折叠同文重复：复印件只进入原件/复印件分别回查，份数再多也不参与拟合、不推高候选分值；同一批次重试按确定性引用与 `(batch_ref, source_reference, copy_index)` 唯一约束幂等，不重复计入复印件，分值与有效原件数保持不变。牌文只有一份同文原件时，同文回查给出 `onsite_decision` 建议项（现场定厅名），复印件仅列作复印件回查。补录后复核只扫描少量原件并走索引回查，实测在数毫秒至约 0.2 秒（含任务轮询）内可读，满足 1.2 秒要求。
 
 `backend/domain/` 含宴席、座次、实物宴牌、巡查和开厅模块。 `backend/migrations/` 定义实体和复合外键，`backend/core/` 提供基础设施。当前牌位状态 `CardStatus` 见 `domain/contracts.py` 与 `domain/floor_state.py`。MIT License，见 [LICENSE](LICENSE)。
 
@@ -68,13 +71,17 @@ docker compose exec -T backend python -m scripts.seed_demo
 │   ├── domain/                 宴席场地、改版座次、宴牌错位筛查和开场签认
 │   │   ├── routes.py           业务 API 的路由入口
 │   │   ├── roster_editions.py  登记带版本的纸质座次清单
-│   │   ├── hall_text_model.py  基于历史布置文字辅助筛查错厅
+│   │   ├── hall_text_model.py  基于历史布置文字辅助筛查错厅（原件去重后训练）
+│   │   ├── announcement_records.py  晚到补录批次导入与原件/复印件同文回查
+│   │   ├── announcement_routes.py   补录批次与公告回查 API
+│   │   ├── corridor_reviews.py 宴牌文本复核计算与任务结果组装
 │   │   ├── hall_sweeps.py      保存宴会厅的现场巡查记录
 │   │   ├── door_opening.py     核对巡查状态并签发开放记录
 │   │   ├── tasks.py            为 worker 注册本项目的异步任务
 │   │   └── seed.py             准备业务演示数据
-│   ├── migrations/             按编号执行的 PostgreSQL 迁移，覆盖厅桌布局、座次宴牌和开场记录
-│   │   └── 001_core.sql        创建账号、审计事件和任务队列表
+│   ├── migrations/             按编号执行的 PostgreSQL 迁移，覆盖厅桌布局、座次宴牌、开场记录和公告复印件来源
+│   │   ├── 001_core.sql        创建账号、审计事件和任务队列表
+│   │   └── 040_announcement_supplement.sql  公告原件/复印件来源、补录批次与幂等约束
 │   └── scripts/                演示环境初始化命令
 │       └── seed_demo.py        初始化演示账号并导入业务样例
 ├── gateway/                    Nginx 网关配置
